@@ -13,6 +13,7 @@ using DocumentFormat.OpenXml.Drawing.Diagrams;
 using InvoiceMaker.Repositories;
 using System.Collections.Generic;
 using System.Linq;
+using System.Text.Json;
 
 namespace InvoiceMaker.ViewModels
 {
@@ -342,6 +343,40 @@ namespace InvoiceMaker.ViewModels
             OnPropertyChanged(nameof(TotalUsd));
             OnPropertyChanged(nameof(TotalPeso));
             OnPropertyChanged(nameof(TotalKrw));
+        }
+
+        public void LoadDraft(string path)
+        {
+            var draft = JsonSerializer.Deserialize<InvoiceDraft>(File.ReadAllText(path), new JsonSerializerOptions { PropertyNameCaseInsensitive = true });
+            if (draft == null) return;
+            Invoice.ClientName = draft.ClientName ?? string.Empty;
+            LodgingStartDate = draft.StartDate;
+            LodgingEndDate = draft.EndDate;
+            Items.Clear();
+            foreach (var source in draft.Items ?? new List<InvoiceDraftItem>())
+                Items.Add(new InvoiceItem { ItemType = source.ItemType ?? "숙박", Description = source.Description ?? string.Empty, RoomNumber = source.RoomNumber ?? string.Empty, Quantity = Math.Max(1, source.Quantity), UnitPrice = source.UnitPrice, StartDate = source.StartDate, EndDate = source.EndDate });
+            if (Items.Count == 0) AddInitialItem("숙박");
+            OnPropertyChanged(nameof(Invoice));
+            RecalculateTotals();
+        }
+
+        private class InvoiceDraft
+        {
+            public string ClientName { get; set; }
+            public DateTime? StartDate { get; set; }
+            public DateTime? EndDate { get; set; }
+            public List<InvoiceDraftItem> Items { get; set; }
+        }
+
+        private class InvoiceDraftItem
+        {
+            public string ItemType { get; set; }
+            public string Description { get; set; }
+            public string RoomNumber { get; set; }
+            public int Quantity { get; set; }
+            public decimal UnitPrice { get; set; }
+            public DateTime? StartDate { get; set; }
+            public DateTime? EndDate { get; set; }
         }
 
         private void ApplyHeaderDatesToItems()
