@@ -354,6 +354,10 @@ namespace InvoiceMaker.ViewModels
             Invoice.InvoiceNo = draft.InvoiceNo ?? string.Empty;
             Invoice.InvoiceKind = draft.InvoiceKind ?? string.Empty;
             Invoice.ExpectedTotalUsd = draft.ExpectedTotalUsd;
+            Invoice.ExpectedSubtotalUsd = draft.ExpectedSubtotalUsd;
+            Invoice.FeeBreakdown = draft.FeeBreakdown;
+            if (draft.ExchangeRateUsdToKrw > 0m)
+                ExchangeRateUsdToKrw = draft.ExchangeRateUsdToKrw;
             LodgingStartDate = draft.StartDate;
             LodgingEndDate = draft.EndDate;
             Items.Clear();
@@ -373,7 +377,10 @@ namespace InvoiceMaker.ViewModels
         {
             public string InvoiceNo { get; set; }
             public string InvoiceKind { get; set; }
+            public decimal? ExpectedSubtotalUsd { get; set; }
             public decimal? ExpectedTotalUsd { get; set; }
+            public decimal ExchangeRateUsdToKrw { get; set; }
+            public InvoiceFeeBreakdown FeeBreakdown { get; set; }
             public string ClientName { get; set; }
             public DateTime? StartDate { get; set; }
             public DateTime? EndDate { get; set; }
@@ -502,9 +509,10 @@ namespace InvoiceMaker.ViewModels
         {
             try
             {
-                if (Invoice.ExpectedTotalUsd.HasValue && Math.Abs(TotalUsd - Invoice.ExpectedTotalUsd.Value) > 0.005m)
+                ValidateStaySyncChargeSnapshot();
+                if (Invoice.ExpectedSubtotalUsd.HasValue && Math.Abs(Invoice.ItemSubtotalUsd - Invoice.ExpectedSubtotalUsd.Value) > 0.005m)
                 {
-                    MessageBox.Show($"StaySync 청구액({Invoice.ExpectedTotalUsd.Value:0.00} USD)과 Excel 합계({TotalUsd:0.00} USD)가 일치하지 않습니다. Invoice 출력을 다시 시작해 주세요.");
+                    MessageBox.Show($"StaySync 할인 후 소계({Invoice.ExpectedSubtotalUsd.Value:0.00} USD)와 Excel 항목 합계({Invoice.ItemSubtotalUsd:0.00} USD)가 일치하지 않습니다. Invoice 출력을 다시 시작해 주세요.");
                     return;
                 }
                 var baseDir = AppDomain.CurrentDomain.BaseDirectory;
@@ -549,6 +557,57 @@ namespace InvoiceMaker.ViewModels
             {
                 MessageBox.Show("엑셀 내보내기 중 오류가 발생했습니다.\n" + ex.Message);
             }
+        }
+
+        private static decimal RoundMoney(decimal value) => Math.Round(value, 2, MidpointRounding.AwayFromZero);
+
+        private static void RequireClose(decimal actual, decimal expected, string label)
+        {
+            if (Math.Abs(actual - expected) > 0.005m)
+                throw new InvalidOperationException($"{label} 계산값이 StaySync 청구 스냅샷과 일치하지 않습니다.");
+        }
+
+        private void ValidateStaySyncChargeSnapshot()
+        {
+            if (!Invoice.ExpectedSubtotalUsd.HasValue && !Invoice.ExpectedTotalUsd.HasValue && Invoice.FeeBreakdown == null)
+                return;
+            if (!Invoice.ExpectedSubtotalUsd.HasValue || !Invoice.ExpectedTotalUsd.HasValue || Invoice.FeeBreakdown == null)
+                throw new InvalidOperationException("StaySync Invoice 수수료 스냅샷이 완전하지 않습니다. Invoice 출력을 다시 시작해 주세요.");
+
+            var fees = Invoice.FeeBreakdown;
+            var subtotal = RoundMoney(Invoice.ExpectedSubtotalUsd.Value);
+            RequireClose(Invoice.ItemSubtotalUsd, subtotal, "할인 후 소계");
+
+            if (!string.Equals(fees.CalculationOrder, "DISCOUNTED_SUBTOTAL>VAT>CARD_FEE>KRW_EXCHANGE_FEE", StringComparison.Ordinal))
+                throw new InvalidOperationException("StaySync Invoice 수수료 계산 순서가 승인된 정책과 일치하지 않습니다.");
+            if (fees.PaymentMethod != "CASH" && fees.PaymentMethod != "CARD" && fees.PaymentMethod != "TRANSFER")
+                throw new InvalidOperationException("StaySync Invoice 결제 수단이 올바르지 않습니다.");
+            if (fees.PaymentCurrency != "USD" && fees.PaymentCurrency != "KRW")
+                throw new InvalidOperationException("StaySync Invoice 결제 통화가 올바르지 않습니다.");
+            if (fees.PaymentCurrency == "KRW" && Invoice.ExchangeRateKrw <= 0m)
+                throw new InvalidOperationException("KRW Invoice에 사용할 USD→KRW 적용 환율이 없습니다.");
+
+            RequireClose(fees.Vat.Rate, 0.16m, "부가세율");
+            RequireClose(fees.CardFee.Rate, 0.035m, "카드 수수료율");
+            RequireClose(fees.ExchangeFee.Rate, 0.03m, "원화 환전 수수료율");
+
+            var vatBasis = subtotal;
+            var vatAmount = fees.Vat.Applied ? RoundMoney(vatBasis * fees.Vat.Rate) : 0m;
+            RequireClose(fees.Vat.BasisAmount, vatBasis, "부가세 기준액");
+            RequireClose(fees.Vat.Amount, vatAmount, "부가세");
+
+            var cardBasis = RoundMoney(subtotal + vatAmount);
+            var cardAmount = fees.CardFee.Applied ? RoundMoney(cardBasis * fees.CardFee.Rate) : 0m;
+            RequireClose(fees.CardFee.BasisAmount, cardBasis, "카드 수수료 기준액");
+            RequireClose(fees.CardFee.Amount, cardAmount, "카드 수수료");
+
+            var exchangeBasis = RoundMoney(cardBasis + cardAmount);
+            var exchangeAmount = fees.ExchangeFee.Applied ? RoundMoney(exchangeBasis * fees.ExchangeFee.Rate) : 0m;
+            RequireClose(fees.ExchangeFee.BasisAmount, exchangeBasis, "원화 환전 수수료 기준액");
+            RequireClose(fees.ExchangeFee.Amount, exchangeAmount, "원화 환전 수수료");
+
+            var finalTotal = RoundMoney(exchangeBasis + exchangeAmount);
+            RequireClose(Invoice.ExpectedTotalUsd.Value, finalTotal, "최종 청구액");
         }
     }
 }

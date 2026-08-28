@@ -44,9 +44,10 @@ namespace InvoiceMaker.Models
             get;
         }
 
-        public decimal TotalUsd => Items.Sum(i => i.AmountUsd);
-        public decimal TotalPeso => Items.Sum(i => i.AmountPeso);
-        public decimal TotalKrw => Items.Sum(i => i.AmountKrw);
+        public decimal ItemSubtotalUsd => Items.Sum(i => i.AmountUsd);
+        public decimal TotalUsd => ExpectedTotalUsd ?? ItemSubtotalUsd;
+        public decimal TotalPeso => Math.Round(TotalUsd * ExchangeRate, 2);
+        public decimal TotalKrw => Math.Round(TotalUsd * ExchangeRateKrw, 0);
 
         public long InvoiceId
         {
@@ -69,5 +70,33 @@ namespace InvoiceMaker.Models
             get; set;
         }
 
+        public decimal? ExpectedSubtotalUsd
+        {
+            get; set;
+        }
+
+        public InvoiceFeeBreakdown FeeBreakdown
+        {
+            get; set;
+        }
+
+    }
+
+    public class InvoiceFeeBreakdown
+    {
+        public string CalculationOrder { get; set; }
+        public string PaymentMethod { get; set; }
+        public string PaymentCurrency { get; set; }
+        public InvoiceFeeComponent Vat { get; set; } = new InvoiceFeeComponent();
+        public InvoiceFeeComponent CardFee { get; set; } = new InvoiceFeeComponent();
+        public InvoiceFeeComponent ExchangeFee { get; set; } = new InvoiceFeeComponent();
+    }
+
+    public class InvoiceFeeComponent
+    {
+        public bool Applied { get; set; }
+        public decimal Rate { get; set; }
+        public decimal BasisAmount { get; set; }
+        public decimal Amount { get; set; }
     }
 }

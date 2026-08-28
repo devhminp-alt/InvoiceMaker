@@ -1,5 +1,7 @@
 ﻿using ClosedXML.Excel;
 using InvoiceMaker.Models;
+using System;
+using System.Linq;
 
 namespace InvoiceMaker.Services
 {
@@ -18,6 +20,12 @@ namespace InvoiceMaker.Services
             {
                 var ws = workbook.Worksheet(1);
 
+                var printableItems = invoice.Items.Where(item => !(item.Days == 0 &&
+                    item.Quantity == 0 && item.UnitPrice == 0 &&
+                    string.IsNullOrWhiteSpace(item.Description) && string.IsNullOrWhiteSpace(item.ItemType))).ToList();
+                if (printableItems.Count > 5)
+                    throw new InvalidOperationException("현재 Invoice 양식은 상세 항목을 최대 5개까지 출력할 수 있습니다. 서비스 항목을 확인해 주세요.");
+
                 // 헤더
                 ws.Cell("J9").Value = invoice.InvoiceDate;               // Fecha de la factura
                 ws.Cell("C7").Value = invoice.ClientName ?? string.Empty;
@@ -29,18 +37,11 @@ namespace InvoiceMaker.Services
                 int topRow = 12;  // 위 인보이스 시작
                 int bottomRow = 35;  // 아래 인보이스 시작
 
-                foreach (var item in invoice.Items)
-                {
-                    // 완전 빈 항목 스킵
-                    if (item.Days == 0 &&
-                        item.Quantity == 0 &&
-                        item.UnitPrice == 0 &&
-                        string.IsNullOrWhiteSpace(item.Description) &&
-                        string.IsNullOrWhiteSpace(item.ItemType))
-                    {
-                        continue;
-                    }
+                ws.Range("A12:J16").Clear(XLClearOptions.Contents);
+                ws.Range("A35:J39").Clear(XLClearOptions.Contents);
 
+                foreach (var item in printableItems)
+                {
                     // ===== 위 인보이스 (직접 값 입력) =====
                     ws.Cell($"A{topRow}").Value = item.StartDate;
                     ws.Cell($"C{topRow}").Value = item.EndDate;
@@ -76,10 +77,33 @@ namespace InvoiceMaker.Services
                     bottomRow++;
                 }
 
-
+                ApplyFeeSummary(ws, invoice, 17);
+                ApplyFeeSummary(ws, invoice, 40);
 
                 workbook.SaveAs(outputPath);
             }
+        }
+
+        private static void ApplyFeeSummary(IXLWorksheet ws, Invoice invoice, int row)
+        {
+            var fees = invoice.FeeBreakdown ?? new InvoiceFeeBreakdown();
+            var subtotal = invoice.ExpectedSubtotalUsd ?? invoice.ItemSubtotalUsd;
+            var vat = fees.Vat?.Amount ?? 0m;
+            var card = fees.CardFee?.Amount ?? 0m;
+            var exchange = fees.ExchangeFee?.Amount ?? 0m;
+            var total = invoice.ExpectedTotalUsd ?? Math.Round(subtotal + vat + card + exchange, 2);
+
+            var labels = new[] { "Subtotal", "IVA (16%)", "카드 수수료 (3.5%)", "원화 환전 수수료 (3%)", "TOTAL USD" };
+            var amounts = new[] { subtotal, vat, card, exchange, total };
+            for (var offset = 0; offset < labels.Length; offset++)
+            {
+                ws.Cell(row + offset, 6).Value = labels[offset];
+                ws.Cell(row + offset, 9).Value = amounts[offset];
+                ws.Cell(row + offset, 10).FormulaA1 = $"=I{row + offset}*$I$10";
+            }
+            // The template's fifth summary row used to show a rounded KRW
+            // conversion. It now carries the canonical USD grand total.
+            ws.Cell(row + 4, 9).Style.NumberFormat.Format = "\"US$\" #,##0.00";
         }
     }
 }
