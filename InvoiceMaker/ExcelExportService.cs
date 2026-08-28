@@ -2,6 +2,7 @@
 using InvoiceMaker.Models;
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.Linq;
 
 namespace InvoiceMaker.Services
@@ -67,9 +68,10 @@ namespace InvoiceMaker.Services
                     ws.Cell($"H{topRow}").Value = item.Days;
 
                     // I: USD 금액 (엑셀 수식)
-                    ws.Cell($"I{topRow}").FormulaA1 = $"=F{topRow}*G{topRow}*H{topRow}";
+                    var discountPercent = item.DiscountPercent.ToString(CultureInfo.InvariantCulture);
+                    ws.Cell($"I{topRow}").FormulaA1 = $"=ROUND(F{topRow}*G{topRow}*H{topRow}*MAX(0,1-{discountPercent}/100),2)";
                     // J: 결제 통화 기준 환산 금액 (KRW 또는 legacy MXN)
-                    ws.Cell($"J{topRow}").FormulaA1 = $"=I{topRow}*{conversion.RateCellReference}";
+                    ws.Cell($"J{topRow}").FormulaA1 = conversion.BuildFormula($"I{topRow}");
                     ws.Cell($"J{topRow}").Style.NumberFormat.Format = conversion.NumberFormat;
 
                     // ===== 아래 인보이스 (위 셀 참조) =====
@@ -120,9 +122,10 @@ namespace InvoiceMaker.Services
             result.Add(new PrintableInvoiceLine
             {
                 Description = $"기타 {overflowItems.Count}개 ({detailSheetName} 참조)",
-                UnitPrice = Math.Round(overflowItems.Sum(item => item.AmountUsd), 2),
+                UnitPrice = InvoiceRounding.Usd(overflowItems.Sum(item => item.AmountUsd)),
                 Quantity = 1,
-                Days = 1
+                Days = 1,
+                DiscountPercent = 0m
             });
             return result;
         }
@@ -211,7 +214,7 @@ namespace InvoiceMaker.Services
             var vat = fees.Vat?.Amount ?? 0m;
             var card = fees.CardFee?.Amount ?? 0m;
             var exchange = fees.ExchangeFee?.Amount ?? 0m;
-            var total = invoice.ExpectedTotalUsd ?? Math.Round(subtotal + vat + card + exchange, 2);
+            var total = invoice.ExpectedTotalUsd ?? InvoiceRounding.Usd(subtotal + vat + card + exchange);
 
             var labels = new[] { "Subtotal", "IVA (16%)", "카드 수수료 (3.5%)", "원화 환전 수수료 (3%)", "TOTAL USD" };
             var amounts = new[] { subtotal, vat, card, exchange, total };
@@ -226,13 +229,13 @@ namespace InvoiceMaker.Services
                 ws.Cell(row + offset, 6).Value = labels[offset];
                 ws.Cell(row + offset, 8).Value = "USD";
                 ws.Cell(row + offset, 9).Value = amounts[offset];
-                ws.Cell(row + offset, 10).FormulaA1 = $"=I{row + offset}*{conversion.RateCellReference}";
+                ws.Cell(row + offset, 10).FormulaA1 = conversion.BuildFormula($"I{row + offset}");
                 ws.Cell(row + offset, 9).Style.NumberFormat.Format = "\"US$\" #,##0.00";
                 ws.Cell(row + offset, 10).Style.NumberFormat.Format = conversion.NumberFormat;
             }
 
             ws.Cell(row + 4, 9).Value = total;
-            ws.Cell(row + 4, 10).FormulaA1 = $"=I{row + 4}*{conversion.RateCellReference}";
+            ws.Cell(row + 4, 10).FormulaA1 = conversion.BuildFormula($"I{row + 4}");
         }
 
         private static ConversionColumn ResolveConversionColumn(Invoice invoice)
@@ -242,8 +245,8 @@ namespace InvoiceMaker.Services
                 "KRW",
                 StringComparison.OrdinalIgnoreCase);
             return useKrw
-                ? new ConversionColumn("$J$10", "\"KRW\" #,##0")
-                : new ConversionColumn("$I$10", "\"MXN\" #,##0.00");
+                ? new ConversionColumn("$J$10", "\"KRW\" #,##0", 0)
+                : new ConversionColumn("$I$10", "\"MXN\" #,##0.00", 2);
         }
 
         private sealed class PrintableInvoiceLine
@@ -256,6 +259,7 @@ namespace InvoiceMaker.Services
             public decimal UnitPrice { get; set; }
             public int Quantity { get; set; }
             public int Days { get; set; }
+            public decimal DiscountPercent { get; set; }
 
             public static PrintableInvoiceLine FromItem(InvoiceItem item)
             {
@@ -268,21 +272,29 @@ namespace InvoiceMaker.Services
                     Description = item.Description,
                     UnitPrice = item.UnitPrice,
                     Quantity = item.Quantity,
-                    Days = item.Days
+                    Days = item.Days,
+                    DiscountPercent = item.DiscountPercent
                 };
             }
         }
 
         private sealed class ConversionColumn
         {
-            public ConversionColumn(string rateCellReference, string numberFormat)
+            public ConversionColumn(string rateCellReference, string numberFormat, int roundingDigits)
             {
                 RateCellReference = rateCellReference;
                 NumberFormat = numberFormat;
+                RoundingDigits = roundingDigits;
             }
 
             public string RateCellReference { get; }
             public string NumberFormat { get; }
+            public int RoundingDigits { get; }
+
+            public string BuildFormula(string usdCellReference)
+            {
+                return $"=ROUND({usdCellReference}*{RateCellReference},{RoundingDigits})";
+            }
         }
     }
 }

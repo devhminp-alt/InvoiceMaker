@@ -249,14 +249,14 @@ namespace InvoiceMaker.Models
                 var baseAmount = UnitPrice * Quantity * Days;
                 var discountFactor = 1m - (DiscountPercent / 100m);
                 if (discountFactor < 0) discountFactor = 0;
-                return Math.Round(baseAmount * discountFactor, 2);
+                return InvoiceRounding.Usd(baseAmount * discountFactor);
             }
         }
 
         /// <summary>금액(PESO) = AmountUsd * 환율(USD→MXN)</summary>
-        public decimal AmountPeso => Math.Round(AmountUsd * ExchangeRate, 2);
+        public decimal AmountPeso => InvoiceRounding.Mxn(AmountUsd * ExchangeRate);
 
         /// <summary>금액(원화) = AmountUsd * 환율(USD→KRW)</summary>
-        public decimal AmountKrw => Math.Round(AmountUsd * ExchangeRateKrw, 0);
+        public decimal AmountKrw => InvoiceRounding.Krw(AmountUsd * ExchangeRateKrw);
     }
 }

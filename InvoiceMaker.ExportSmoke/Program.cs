@@ -18,14 +18,22 @@ namespace InvoiceMaker.ExportSmoke
             Directory.CreateDirectory(outputDirectory);
 
             var templatePath = Path.Combine(outputDirectory, "synthetic-template.xlsx");
-            var outputPath = Path.Combine(outputDirectory, "invoice-export-smoke.xlsx");
+            var krwOutputPath = Path.Combine(outputDirectory, "invoice-export-krw-smoke.xlsx");
+            var mxnOutputPath = Path.Combine(outputDirectory, "invoice-export-mxn-discount-smoke.xlsx");
             CreateSyntheticTemplate(templatePath);
 
-            var invoice = CreateRepresentativeInvoice();
-            new ExcelExportService(templatePath).Export(invoice, outputPath);
-            VerifyExport(outputPath, invoice);
+            var krwInvoice = CreateRepresentativeInvoice();
+            new ExcelExportService(templatePath).Export(krwInvoice, krwOutputPath);
+            VerifyKrwExport(krwOutputPath, krwInvoice);
 
-            Console.WriteLine($"PASS output={outputPath}");
+            var mxnInvoice = CreatePercentageDiscountInvoice();
+            new ExcelExportService(templatePath).Export(mxnInvoice, mxnOutputPath);
+            VerifyDiscountAndMxnExport(mxnOutputPath, mxnInvoice);
+
+            VerifyDraftExchangeRateGuard();
+            VerifyDraftDeletionGuard(outputDirectory);
+
+            Console.WriteLine($"PASS outputs={krwOutputPath};{mxnOutputPath}");
             return 0;
         }
 
@@ -62,7 +70,7 @@ namespace InvoiceMaker.ExportSmoke
                 InvoiceNo = "MASKED-SMOKE-001",
                 ClientName = "MASKED CUSTOMER",
                 ExchangeRate = 17.25m,
-                ExchangeRateKrw = 1400m,
+                ExchangeRateKrw = 1400.0025m,
                 ExpectedSubtotalUsd = 260m,
                 ExpectedTotalUsd = 321.52m,
                 FeeBreakdown = new InvoiceFeeBreakdown
@@ -100,7 +108,49 @@ namespace InvoiceMaker.ExportSmoke
             invoice.Items.Add(CreateItem("서비스", "BREAKFAST", string.Empty, 10m, 2, 1));
             invoice.Items.Add(CreateItem("서비스", "AIRPORT", string.Empty, 10m, 1, 1));
             invoice.Items.Add(CreateItem("서비스", "LAUNDRY", string.Empty, 5m, 2, 1));
+            ApplyInvoiceRatesToItems(invoice);
             return invoice;
+        }
+
+        private static Invoice CreatePercentageDiscountInvoice()
+        {
+            var invoice = new Invoice
+            {
+                InvoiceDate = new DateTime(2088, 3, 1),
+                InvoiceNo = "MASKED-SMOKE-002",
+                ClientName = "MASKED CUSTOMER",
+                ExchangeRate = 17.234125m,
+                ExchangeRateKrw = 0m,
+                ExpectedSubtotalUsd = 226.51m,
+                ExpectedTotalUsd = 226.51m,
+                FeeBreakdown = new InvoiceFeeBreakdown
+                {
+                    CalculationOrder = "DISCOUNTED_SUBTOTAL>VAT>CARD_FEE>KRW_EXCHANGE_FEE",
+                    PaymentMethod = "CASH",
+                    PaymentCurrency = "USD",
+                    Vat = new InvoiceFeeComponent { Applied = false, Rate = 0.16m, BasisAmount = 226.51m, Amount = 0m },
+                    CardFee = new InvoiceFeeComponent { Applied = false, Rate = 0.035m, BasisAmount = 226.51m, Amount = 0m },
+                    ExchangeFee = new InvoiceFeeComponent { Applied = false, Rate = 0.03m, BasisAmount = 226.51m, Amount = 0m }
+                }
+            };
+
+            invoice.Items.Add(CreateItem("객실", "DISCOUNTED ROOM", "T-201", 100m, 1, 2, 10m));
+            invoice.Items.Add(CreateItem("추가 인원", "EXTRA GUEST", "T-201", 20m, 1, 2));
+            invoice.Items.Add(CreateItem("할인", "FIXED ADJUSTMENT", string.Empty, -20m, 1, 1));
+            invoice.Items.Add(CreateItem("서비스", "BREAKFAST", string.Empty, 10.005m, 1, 1));
+            invoice.Items.Add(CreateItem("서비스", "AIRPORT", string.Empty, 10m, 1, 1, 25m));
+            invoice.Items.Add(CreateItem("서비스", "LAUNDRY", string.Empty, 5m, 2, 1, 10m));
+            ApplyInvoiceRatesToItems(invoice);
+            return invoice;
+        }
+
+        private static void ApplyInvoiceRatesToItems(Invoice invoice)
+        {
+            foreach (var item in invoice.Items)
+            {
+                item.ExchangeRate = invoice.ExchangeRate;
+                item.ExchangeRateKrw = invoice.ExchangeRateKrw;
+            }
         }
 
         private static InvoiceItem CreateItem(
@@ -109,7 +159,8 @@ namespace InvoiceMaker.ExportSmoke
             string roomNumber,
             decimal unitPrice,
             int quantity,
-            int days)
+            int days,
+            decimal discountPercent = 0m)
         {
             var start = new DateTime(2088, 2, 1);
             return new InvoiceItem
@@ -119,12 +170,13 @@ namespace InvoiceMaker.ExportSmoke
                 RoomNumber = roomNumber,
                 UnitPrice = unitPrice,
                 Quantity = quantity,
+                DiscountPercent = discountPercent,
                 StartDate = start,
                 EndDate = start.AddDays(days)
             };
         }
 
-        private static void VerifyExport(string outputPath, Invoice invoice)
+        private static void VerifyKrwExport(string outputPath, Invoice invoice)
         {
             using (var workbook = new XLWorkbook(outputPath))
             {
@@ -135,10 +187,15 @@ namespace InvoiceMaker.ExportSmoke
                 Require(!IsMerged(invoiceSheet, "I44:J44"), "bottom total row remains merged");
                 RequireClose(ReadDecimal(invoiceSheet.Cell("I21")), invoice.ExpectedTotalUsd.Value, "top canonical USD total");
                 RequireClose(ReadDecimal(invoiceSheet.Cell("I44")), invoice.ExpectedTotalUsd.Value, "bottom canonical USD total");
-                RequireClose(ReadDecimal(invoiceSheet.Cell("J21")), invoice.ExpectedTotalUsd.Value * invoice.ExchangeRateKrw, "top converted KRW total");
-                RequireClose(ReadDecimal(invoiceSheet.Cell("J44")), invoice.ExpectedTotalUsd.Value * invoice.ExchangeRateKrw, "bottom converted KRW total");
+                var expectedKrw = Math.Round(invoice.ExpectedTotalUsd.Value * invoice.ExchangeRateKrw, 0, MidpointRounding.AwayFromZero);
+                RequireClose(ReadDecimal(invoiceSheet.Cell("J21")), expectedKrw, "top converted KRW total");
+                RequireClose(ReadDecimal(invoiceSheet.Cell("J44")), expectedKrw, "bottom converted KRW total");
                 Require(invoiceSheet.Cell("J21").Style.NumberFormat.Format.Contains("KRW"), "top converted total is not labeled KRW");
                 Require(invoiceSheet.Cell("J44").Style.NumberFormat.Format.Contains("KRW"), "bottom converted total is not labeled KRW");
+                RequireFormula(invoiceSheet.Cell("J12"), "ROUND(I12*$J$10,0)", "KRW item conversion rounding");
+                RequireFormula(invoiceSheet.Cell("J21"), "ROUND(I21*$J$10,0)", "KRW total conversion rounding");
+                RequireClose(ReadDecimal(invoiceSheet.Cell("J12")), 280001m, "KRW half-won rounding");
+                RequireClose(invoice.Items[0].AmountKrw, 280001m, "model KRW half-won rounding");
 
                 Require(invoiceSheet.Cell("E16").GetString().Contains("StaySync Detail"), "aggregated overflow line is not traceable");
                 Require(invoiceSheet.Cell("A39").IsEmpty() && invoiceSheet.Cell("C39").IsEmpty(), "aggregate row emitted zero-value dates");
@@ -154,6 +211,86 @@ namespace InvoiceMaker.ExportSmoke
             }
         }
 
+        private static void VerifyDiscountAndMxnExport(string outputPath, Invoice invoice)
+        {
+            using (var workbook = new XLWorkbook(outputPath))
+            {
+                var invoiceSheet = workbook.Worksheet("Invoice");
+                workbook.RecalculateAllFormulas();
+
+                RequireClose(ReadDecimal(invoiceSheet.Cell("I12")), 180m, "direct percentage-discount line");
+                RequireClose(ReadDecimal(invoiceSheet.Cell("I15")), 10.01m, "direct USD half-cent rounding");
+                RequireClose(ReadDecimal(invoiceSheet.Cell("I16")), 16.50m, "aggregated discounted overflow line");
+                RequireFormulaContains(invoiceSheet.Cell("I12"), "MAX(0,1-10/100)", "direct percentage-discount formula");
+                RequireFormulaContains(invoiceSheet.Cell("I16"), "MAX(0,1-0/100)", "net aggregate formula");
+                Require(invoiceSheet.Cell("E16").GetString().Contains("StaySync Detail"), "discount aggregate is not traceable");
+                RequireClose(invoiceSheet.Range("I12:I16").Cells().Sum(ReadDecimal), invoice.ExpectedSubtotalUsd.Value, "discounted five-line template subtotal");
+
+                var expectedMxn = Math.Round(invoice.ExpectedTotalUsd.Value * invoice.ExchangeRate, 2, MidpointRounding.AwayFromZero);
+                RequireClose(ReadDecimal(invoiceSheet.Cell("J21")), expectedMxn, "MXN total with fractional rate");
+                Require(invoiceSheet.Cell("J21").Style.NumberFormat.Format.Contains("MXN"), "converted total is not labeled MXN");
+                RequireFormula(invoiceSheet.Cell("J12"), "ROUND(I12*$I$10,2)", "MXN item conversion rounding");
+                RequireFormula(invoiceSheet.Cell("J21"), "ROUND(I21*$I$10,2)", "MXN total conversion rounding");
+                RequireClose(ReadDecimal(invoiceSheet.Cell("J13")), 689.37m, "MXN half-cent rounding");
+                RequireClose(invoice.Items[1].AmountPeso, 689.37m, "model MXN half-cent rounding");
+
+                var detailSheet = workbook.Worksheets.Single(sheet => sheet.Name.StartsWith("StaySync Detail", StringComparison.Ordinal));
+                RequireClose(ReadDecimal(detailSheet.Cell("K2")), 180m, "detail direct discounted amount");
+                RequireClose(ReadDecimal(detailSheet.Cell("K6")), 7.50m, "detail overflow discount amount one");
+                RequireClose(ReadDecimal(detailSheet.Cell("K7")), 9m, "detail overflow discount amount two");
+                RequireClose(detailSheet.Range("K2:K7").Cells().Sum(ReadDecimal), invoice.ExpectedSubtotalUsd.Value, "detail discounted subtotal");
+            }
+        }
+
+        private static void VerifyDraftExchangeRateGuard()
+        {
+            var guard = new DraftExchangeRateGuard();
+            var appliedKrwRate = 0m;
+            Require(guard.TryApplyFetchedKrwRate(1499.50m, false, value => appliedKrwRate = value), "initial background lookup was not applied");
+            guard.LockStoredKrwRate(1400.125m, value => appliedKrwRate = value);
+            RequireClose(appliedKrwRate, 1400.125m, "stored draft rate after earlier background lookup");
+
+            var backgroundApplied = guard.TryApplyFetchedKrwRate(1501.75m, false, value => appliedKrwRate = value);
+            Require(!backgroundApplied, "background lookup replaced a stored draft rate");
+            RequireClose(appliedKrwRate, 1400.125m, "stored draft rate after background lookup");
+
+            var explicitApplied = guard.TryApplyFetchedKrwRate(1501.75m, true, value => appliedKrwRate = value);
+            Require(explicitApplied, "explicit reissue refresh was blocked");
+            RequireClose(appliedKrwRate, 1501.75m, "explicitly refreshed draft rate");
+
+            var missingRateGuard = new DraftExchangeRateGuard();
+            var missingRate = 0m;
+            Require(missingRateGuard.TryApplyFetchedKrwRate(1501.75m, false, value => missingRate = value), "missing-rate setup lookup was not applied");
+            missingRateGuard.LockStoredKrwRate(0m, value => missingRate = value);
+            RequireClose(missingRate, 0m, "missing stored draft rate after earlier background lookup");
+            var missingRateBackfilled = missingRateGuard.TryApplyFetchedKrwRate(1501.75m, false, value => missingRate = value);
+            Require(!missingRateBackfilled, "background lookup backfilled a missing draft rate");
+            RequireClose(missingRate, 0m, "missing stored draft rate");
+        }
+
+        private static void VerifyDraftDeletionGuard(string outputDirectory)
+        {
+            Directory.CreateDirectory(DraftFileGuard.OwnedDraftDirectory);
+            var ownedPath = Path.Combine(
+                DraftFileGuard.OwnedDraftDirectory,
+                $"staysync-invoice-{DateTime.UtcNow.Ticks}.json");
+            File.WriteAllText(ownedPath, "{}");
+            Require(DraftFileGuard.TryDeleteOwnedDraft(ownedPath), "owned draft was not deleted");
+            Require(!File.Exists(ownedPath), "owned draft remains after deletion");
+
+            var externalPath = Path.Combine(outputDirectory, $"staysync-invoice-{DateTime.UtcNow.Ticks}.json");
+            File.WriteAllText(externalPath, "{}");
+            Require(!DraftFileGuard.TryDeleteOwnedDraft(externalPath), "external draft was deleted");
+            Require(File.Exists(externalPath), "external draft is missing");
+            File.Delete(externalPath);
+
+            var unexpectedNamePath = Path.Combine(DraftFileGuard.OwnedDraftDirectory, "untrusted.json");
+            File.WriteAllText(unexpectedNamePath, "{}");
+            Require(!DraftFileGuard.TryDeleteOwnedDraft(unexpectedNamePath), "unexpected draft filename was deleted");
+            Require(File.Exists(unexpectedNamePath), "unexpected draft filename is missing");
+            File.Delete(unexpectedNamePath);
+        }
+
         private static bool IsMerged(IXLWorksheet worksheet, string rangeAddress)
         {
             return worksheet.MergedRanges.Any(range =>
@@ -165,6 +302,18 @@ namespace InvoiceMaker.ExportSmoke
             return Convert.ToDecimal(cell.GetDouble());
         }
 
+        private static void RequireFormula(IXLCell cell, string expected, string label)
+        {
+            var actual = cell.FormulaA1.Replace("=", string.Empty);
+            Require(string.Equals(actual, expected, StringComparison.OrdinalIgnoreCase), $"{label}: {actual}");
+        }
+
+        private static void RequireFormulaContains(IXLCell cell, string expected, string label)
+        {
+            var actual = cell.FormulaA1.Replace("=", string.Empty);
+            Require(actual.IndexOf(expected, StringComparison.OrdinalIgnoreCase) >= 0, $"{label}: {actual}");
+        }
+
         private static void Require(bool condition, string message)
         {
             if (!condition)
@@ -173,7 +322,7 @@ namespace InvoiceMaker.ExportSmoke
 
         private static void RequireClose(decimal actual, decimal expected, string label)
         {
-            if (Math.Abs(actual - expected) > 0.01m)
+            if (Math.Abs(actual - expected) > 0.005m)
             {
                 throw new InvalidOperationException(
                     $"{label}: expected {expected.ToString(CultureInfo.InvariantCulture)}, actual {actual.ToString(CultureInfo.InvariantCulture)}");

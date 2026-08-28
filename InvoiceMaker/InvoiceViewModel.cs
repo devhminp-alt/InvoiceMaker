@@ -20,6 +20,7 @@ namespace InvoiceMaker.ViewModels
     public class InvoiceViewModel : BaseViewModel
     {
         private readonly ExchangeRateService _exchangeRateService;
+        private readonly DraftExchangeRateGuard _draftExchangeRateGuard;
 
         private bool _isLoadingRate;
         private decimal _exchangeRateUsdToKrw;
@@ -33,6 +34,7 @@ namespace InvoiceMaker.ViewModels
         public InvoiceViewModel()
         {
             _exchangeRateService = new ExchangeRateService();
+            _draftExchangeRateGuard = new DraftExchangeRateGuard();
             _itemMasterRepo = new ItemMasterRepository();
 
             // ItemName → ItemMaster 매핑
@@ -61,7 +63,7 @@ namespace InvoiceMaker.ViewModels
             };
             */
             // 커맨드
-            RefreshRateCommand = new RelayCommand(async _ => await LoadExchangeRateAsync());
+            RefreshRateCommand = new RelayCommand(async _ => await LoadExchangeRateAsync(explicitRefresh: true));
             ExportToExcelCommand = new RelayCommand(_ => ExportToExcel());
             AddItemCommand = new RelayCommand(_ => AddNewItem());
             RemoveItemCommand = new RelayCommand(p => RemoveItem(p as InvoiceItem));
@@ -227,7 +229,7 @@ namespace InvoiceMaker.ViewModels
 
         // ===== 로직 =====
 
-        private async Task LoadExchangeRateAsync()
+        private async Task LoadExchangeRateAsync(bool explicitRefresh = false)
         {
             try
             {
@@ -242,10 +244,10 @@ namespace InvoiceMaker.ViewModels
 
                 // USD -> KRW
                 var krw = await _exchangeRateService.GetRateAsync("KRW");
-                if (krw.HasValue)
-                {
-                    ExchangeRateUsdToKrw = krw.Value;
-                }
+                _draftExchangeRateGuard.TryApplyFetchedKrwRate(
+                    krw,
+                    explicitRefresh,
+                    rate => ExchangeRateUsdToKrw = rate);
 
                 RecalculateTotals();
             }
@@ -356,13 +358,20 @@ namespace InvoiceMaker.ViewModels
             Invoice.ExpectedTotalUsd = draft.ExpectedTotalUsd;
             Invoice.ExpectedSubtotalUsd = draft.ExpectedSubtotalUsd;
             Invoice.FeeBreakdown = draft.FeeBreakdown;
-            if (draft.ExchangeRateUsdToKrw > 0m)
-                ExchangeRateUsdToKrw = draft.ExchangeRateUsdToKrw;
+            _draftExchangeRateGuard.LockStoredKrwRate(
+                draft.ExchangeRateUsdToKrw,
+                rate => ExchangeRateUsdToKrw = rate);
             LodgingStartDate = draft.StartDate;
             LodgingEndDate = draft.EndDate;
             Items.Clear();
             foreach (var source in draft.Items ?? new List<InvoiceDraftItem>())
-                Items.Add(new InvoiceItem { ItemType = source.ItemType ?? "숙박", Description = source.Description ?? string.Empty, RoomNumber = source.RoomNumber ?? string.Empty, Quantity = Math.Max(1, source.Quantity), UnitPrice = source.UnitPrice, StartDate = source.StartDate, EndDate = source.EndDate });
+            {
+                var item = new InvoiceItem { ItemType = source.ItemType ?? "숙박", Description = source.Description ?? string.Empty, RoomNumber = source.RoomNumber ?? string.Empty, Quantity = Math.Max(1, source.Quantity), UnitPrice = source.UnitPrice, StartDate = source.StartDate, EndDate = source.EndDate };
+                Items.Add(item);
+                // Collection subscription applies the current UI-wide discount.
+                // Restore the immutable draft line value afterwards.
+                item.DiscountPercent = source.DiscountPercent;
+            }
             if (Items.Count == 0) AddInitialItem("숙박");
             OnPropertyChanged(nameof(Invoice));
             RecalculateTotals();
@@ -394,6 +403,7 @@ namespace InvoiceMaker.ViewModels
             public string RoomNumber { get; set; }
             public int Quantity { get; set; }
             public decimal UnitPrice { get; set; }
+            public decimal DiscountPercent { get; set; }
             public DateTime? StartDate { get; set; }
             public DateTime? EndDate { get; set; }
         }

@@ -2,6 +2,7 @@
 
 using System;
 using System.IO;
+using InvoiceMaker.Services;
 using InvoiceMaker.ViewModels;
 
 namespace InvoiceMaker
@@ -23,7 +24,7 @@ namespace InvoiceMaker
             if (!string.IsNullOrWhiteSpace(draftPath) && File.Exists(draftPath) && window.DataContext is InvoiceViewModel vm)
             {
                 try { vm.LoadDraft(draftPath); }
-                finally { try { File.Delete(draftPath); } catch { } }
+                finally { DraftFileGuard.TryDeleteOwnedDraft(draftPath); }
             }
             window.Show();
         }

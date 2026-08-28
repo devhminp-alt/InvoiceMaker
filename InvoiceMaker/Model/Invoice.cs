@@ -46,8 +46,8 @@ namespace InvoiceMaker.Models
 
         public decimal ItemSubtotalUsd => Items.Sum(i => i.AmountUsd);
         public decimal TotalUsd => ExpectedTotalUsd ?? ItemSubtotalUsd;
-        public decimal TotalPeso => Math.Round(TotalUsd * ExchangeRate, 2);
-        public decimal TotalKrw => Math.Round(TotalUsd * ExchangeRateKrw, 0);
+        public decimal TotalPeso => InvoiceRounding.Mxn(TotalUsd * ExchangeRate);
+        public decimal TotalKrw => InvoiceRounding.Krw(TotalUsd * ExchangeRateKrw);
 
         public long InvoiceId
         {
