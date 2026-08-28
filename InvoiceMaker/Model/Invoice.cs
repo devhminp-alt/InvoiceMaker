@@ -60,6 +60,14 @@ namespace InvoiceMaker.Models
         {
             get; set;
         }
+        public string InvoiceKind
+        {
+            get; set;
+        }
+        public decimal? ExpectedTotalUsd
+        {
+            get; set;
+        }
 
     }
 }

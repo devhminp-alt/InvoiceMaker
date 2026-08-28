@@ -28,6 +28,7 @@ namespace InvoiceMaker.ViewModels
         private DateTime? _lodgingEndDate;
         private readonly ItemMasterRepository _itemMasterRepo;
         private Dictionary<string, ItemMaster> _itemMasterMap;
+        private string _exportResultPath;
 
         public InvoiceViewModel()
         {
@@ -350,6 +351,9 @@ namespace InvoiceMaker.ViewModels
             var draft = JsonSerializer.Deserialize<InvoiceDraft>(File.ReadAllText(path), new JsonSerializerOptions { PropertyNameCaseInsensitive = true });
             if (draft == null) return;
             Invoice.ClientName = draft.ClientName ?? string.Empty;
+            Invoice.InvoiceNo = draft.InvoiceNo ?? string.Empty;
+            Invoice.InvoiceKind = draft.InvoiceKind ?? string.Empty;
+            Invoice.ExpectedTotalUsd = draft.ExpectedTotalUsd;
             LodgingStartDate = draft.StartDate;
             LodgingEndDate = draft.EndDate;
             Items.Clear();
@@ -360,8 +364,16 @@ namespace InvoiceMaker.ViewModels
             RecalculateTotals();
         }
 
+        public void SetExportResultPath(string path)
+        {
+            _exportResultPath = path;
+        }
+
         private class InvoiceDraft
         {
+            public string InvoiceNo { get; set; }
+            public string InvoiceKind { get; set; }
+            public decimal? ExpectedTotalUsd { get; set; }
             public string ClientName { get; set; }
             public DateTime? StartDate { get; set; }
             public DateTime? EndDate { get; set; }
@@ -490,6 +502,11 @@ namespace InvoiceMaker.ViewModels
         {
             try
             {
+                if (Invoice.ExpectedTotalUsd.HasValue && Math.Abs(TotalUsd - Invoice.ExpectedTotalUsd.Value) > 0.005m)
+                {
+                    MessageBox.Show($"StaySync 청구액({Invoice.ExpectedTotalUsd.Value:0.00} USD)과 Excel 합계({TotalUsd:0.00} USD)가 일치하지 않습니다. Invoice 출력을 다시 시작해 주세요.");
+                    return;
+                }
                 var baseDir = AppDomain.CurrentDomain.BaseDirectory;
                 var templatePath = Path.Combine(baseDir, "Templates", "FacturaTemplate.xlsx");
 
@@ -502,7 +519,9 @@ namespace InvoiceMaker.ViewModels
                 var dialog = new SaveFileDialog
                 {
                     Filter = "Excel Files (*.xlsx)|*.xlsx",
-                    FileName = $"Factura_{Invoice.ClientName}_{Invoice.InvoiceDate.ToString("yyyyMMdd")}.xlsx"
+                    FileName = string.IsNullOrWhiteSpace(Invoice.InvoiceNo)
+                        ? $"Factura_{Invoice.ClientName}_{Invoice.InvoiceDate.ToString("yyyyMMdd")}.xlsx"
+                        : $"{Invoice.InvoiceNo}_{(Invoice.InvoiceKind == "FINAL_INVOICE" ? "Final" : "Reservation")}.xlsx"
                 };
                 
                 if (dialog.ShowDialog() == true)
@@ -517,6 +536,13 @@ namespace InvoiceMaker.ViewModels
                     {
                         UseShellExecute = true
                     });
+
+                    // StaySync에는 엑셀 실행을 요청한 뒤 출력 완료를 알린다.
+                    // 이 순서를 지켜야 첨부 확인창이 엑셀보다 먼저 표시되지 않는다.
+                    if (!string.IsNullOrWhiteSpace(_exportResultPath))
+                    {
+                        File.WriteAllText(_exportResultPath, dialog.FileName);
+                    }
                 }
             }
             catch (Exception ex)
