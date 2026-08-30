@@ -210,27 +210,22 @@ namespace InvoiceMaker.Services
         {
             var fees = invoice.FeeBreakdown ?? new InvoiceFeeBreakdown();
             var conversion = ResolveConversionColumn(invoice);
-            var subtotal = invoice.ExpectedSubtotalUsd ?? invoice.ItemSubtotalUsd;
+            var subtotal = invoice.ExpectedPrintableSubtotalUsd ?? invoice.ItemSubtotalUsd;
             // IVA와 카드 수수료는 기존 FacturaTemplate의 전용 행을 사용한다.
             // 선택하지 않은 수수료는 템플릿의 기본 수식이 다시 계산하지 않도록
             // 저장된 Amount와 관계없이 명시적으로 0을 쓴다.
             var vat = fees.Vat?.Applied == true ? fees.Vat.Amount : 0m;
             var card = fees.CardFee?.Applied == true ? fees.CardFee.Amount : 0m;
-            // 원화 환전 수수료의 기존 표시·계산 경로는 변경하지 않는다.
-            var exchange = fees.ExchangeFee?.Amount ?? 0m;
-            var total = invoice.ExpectedTotalUsd ?? InvoiceRounding.Usd(subtotal + vat + card + exchange);
+            // 원화 환전 수수료는 기존처럼 상세 항목에 남으므로 이 요약에 다시 더하지 않는다.
+            var total = invoice.ExpectedTotalUsd ?? InvoiceRounding.Usd(subtotal + vat + card);
 
-            var labels = new[] { "Subtotal", "IVA(16%)", "수수료(3.5%)", "원화 환전 수수료 (3%)", "TOTAL USD" };
-            var amounts = new[] { subtotal, vat, card, exchange, total };
+            var labels = new[] { "Subtotal", "IVA(16%)", "수수료(3.5%)", "TOTAL" };
+            var amounts = new[] { subtotal, vat, card, total };
 
-            // The legacy template merges the final conversion cells (I:J).
-            // Unmerge only that deterministic total row before any write so
-            // canonical USD and the selected converted currency remain visible.
-            ws.Range(row + 4, 9, row + 4, 10).Unmerge();
             for (var offset = 0; offset < labels.Length; offset++)
             {
                 // 기존 양식의 IVA/카드 수수료 문구와 스타일을 그대로 보존한다.
-                if (offset > 2 || ws.Cell(row + offset, 6).IsEmpty())
+                if (ws.Cell(row + offset, 6).IsEmpty())
                     ws.Cell(row + offset, 6).Value = labels[offset];
                 ws.Cell(row + offset, 9).Value = amounts[offset];
                 ws.Cell(row + offset, 10).FormulaA1 = conversion.BuildFormula($"I{row + offset}");
@@ -238,8 +233,6 @@ namespace InvoiceMaker.Services
                 ws.Cell(row + offset, 10).Style.NumberFormat.Format = conversion.NumberFormat;
             }
 
-            ws.Cell(row + 4, 9).Value = total;
-            ws.Cell(row + 4, 10).FormulaA1 = conversion.BuildFormula($"I{row + 4}");
         }
 
         private static ConversionColumn ResolveConversionColumn(Invoice invoice)

@@ -75,6 +75,11 @@ namespace InvoiceMaker.Models
             get; set;
         }
 
+        public decimal? ExpectedPrintableSubtotalUsd
+        {
+            get; set;
+        }
+
         public InvoiceFeeBreakdown FeeBreakdown
         {
             get; set;

@@ -62,12 +62,16 @@ namespace InvoiceMaker.ExportSmoke
                 ws.Cell("F17").Value = "Subtotal";
                 ws.Cell("F18").Value = "IVA(16%)";
                 ws.Cell("F19").Value = "수수료(3.5%)";
+                ws.Cell("F20").Value = "TOTAL";
                 ws.Cell("F40").Value = "Subtotal";
                 ws.Cell("F41").Value = "IVA(16%)";
                 ws.Cell("F42").Value = "수수료(3.5%)";
+                ws.Cell("F43").Value = "TOTAL USD";
 
-                ws.Range("I21:J21").Merge().Value = "legacy conversion total";
-                ws.Range("I44:J44").Merge().Value = "legacy conversion total";
+                ws.Range("I21:J21").Merge();
+                ws.Cell("I21").FormulaA1 = "=I20*$J$10";
+                ws.Range("I44:J44").Merge();
+                ws.Cell("I44").FormulaA1 = "=I21";
                 workbook.SaveAs(templatePath);
             }
         }
@@ -82,6 +86,7 @@ namespace InvoiceMaker.ExportSmoke
                 ExchangeRate = 17.25m,
                 ExchangeRateKrw = 1400.0025m,
                 ExpectedSubtotalUsd = 260m,
+                ExpectedPrintableSubtotalUsd = 269.36m,
                 ExpectedTotalUsd = 321.52m,
                 FeeBreakdown = new InvoiceFeeBreakdown
                 {
@@ -118,6 +123,7 @@ namespace InvoiceMaker.ExportSmoke
             invoice.Items.Add(CreateItem("서비스", "BREAKFAST", string.Empty, 10m, 2, 1));
             invoice.Items.Add(CreateItem("서비스", "AIRPORT", string.Empty, 10m, 1, 1));
             invoice.Items.Add(CreateItem("서비스", "LAUNDRY", string.Empty, 5m, 2, 1));
+            invoice.Items.Add(CreateItem("수수료", "원화 환전 수수료 3%", string.Empty, 9.36m, 1, 1));
             ApplyInvoiceRatesToItems(invoice);
             return invoice;
         }
@@ -132,6 +138,7 @@ namespace InvoiceMaker.ExportSmoke
                 ExchangeRate = 17.234125m,
                 ExchangeRateKrw = 0m,
                 ExpectedSubtotalUsd = 226.51m,
+                ExpectedPrintableSubtotalUsd = 226.51m,
                 ExpectedTotalUsd = 226.51m,
                 FeeBreakdown = new InvoiceFeeBreakdown
                 {
@@ -193,17 +200,20 @@ namespace InvoiceMaker.ExportSmoke
                 var invoiceSheet = workbook.Worksheet("Invoice");
                 workbook.RecalculateAllFormulas();
 
-                Require(!IsMerged(invoiceSheet, "I21:J21"), "top total row remains merged");
-                Require(!IsMerged(invoiceSheet, "I44:J44"), "bottom total row remains merged");
-                RequireClose(ReadDecimal(invoiceSheet.Cell("I21")), invoice.ExpectedTotalUsd.Value, "top canonical USD total");
-                RequireClose(ReadDecimal(invoiceSheet.Cell("I44")), invoice.ExpectedTotalUsd.Value, "bottom canonical USD total");
+                Require(IsMerged(invoiceSheet, "I21:J21"), "existing top KRW conversion row was unmerged");
+                Require(IsMerged(invoiceSheet, "I44:J44"), "existing bottom KRW conversion row was unmerged");
+                RequireClose(ReadDecimal(invoiceSheet.Cell("I20")), invoice.ExpectedTotalUsd.Value, "top canonical USD total");
+                RequireClose(ReadDecimal(invoiceSheet.Cell("I43")), invoice.ExpectedTotalUsd.Value, "bottom canonical USD total");
                 var expectedKrw = Math.Round(invoice.ExpectedTotalUsd.Value * invoice.ExchangeRateKrw, 0, MidpointRounding.AwayFromZero);
-                RequireClose(ReadDecimal(invoiceSheet.Cell("J21")), expectedKrw, "top converted KRW total");
-                RequireClose(ReadDecimal(invoiceSheet.Cell("J44")), expectedKrw, "bottom converted KRW total");
-                Require(invoiceSheet.Cell("J21").Style.NumberFormat.Format.Contains("KRW"), "top converted total is not labeled KRW");
-                Require(invoiceSheet.Cell("J44").Style.NumberFormat.Format.Contains("KRW"), "bottom converted total is not labeled KRW");
+                var existingBankKrw = invoice.ExpectedTotalUsd.Value * invoice.ExchangeRateKrw;
+                RequireClose(ReadDecimal(invoiceSheet.Cell("J20")), expectedKrw, "top converted KRW total");
+                RequireClose(ReadDecimal(invoiceSheet.Cell("J43")), expectedKrw, "bottom converted KRW total");
+                RequireClose(ReadDecimal(invoiceSheet.Cell("I21")), existingBankKrw, "existing top bank conversion total");
+                RequireClose(ReadDecimal(invoiceSheet.Cell("I44")), existingBankKrw, "existing bottom bank conversion total");
+                Require(invoiceSheet.Cell("J20").Style.NumberFormat.Format.Contains("KRW"), "top converted total is not labeled KRW");
+                Require(invoiceSheet.Cell("J43").Style.NumberFormat.Format.Contains("KRW"), "bottom converted total is not labeled KRW");
                 RequireFormula(invoiceSheet.Cell("J12"), "ROUND(I12*$J$10,0)", "KRW item conversion rounding");
-                RequireFormula(invoiceSheet.Cell("J21"), "ROUND(I21*$J$10,0)", "KRW total conversion rounding");
+                RequireFormula(invoiceSheet.Cell("J20"), "ROUND(I20*$J$10,0)", "KRW total conversion rounding");
                 RequireClose(ReadDecimal(invoiceSheet.Cell("J12")), 280001m, "KRW half-won rounding");
                 RequireClose(invoice.Items[0].AmountKrw, 280001m, "model KRW half-won rounding");
 
@@ -215,19 +225,21 @@ namespace InvoiceMaker.ExportSmoke
                 RequireClose(ReadDecimal(invoiceSheet.Cell("I19")), invoice.FeeBreakdown.CardFee.Amount, "selected top card-fee amount");
                 RequireClose(ReadDecimal(invoiceSheet.Cell("I41")), invoice.FeeBreakdown.Vat.Amount, "selected bottom IVA amount");
                 RequireClose(ReadDecimal(invoiceSheet.Cell("I42")), invoice.FeeBreakdown.CardFee.Amount, "selected bottom card-fee amount");
-                RequireClose(ReadDecimal(invoiceSheet.Cell("I20")), invoice.FeeBreakdown.ExchangeFee.Amount, "unchanged exchange-fee amount");
+                Require(invoiceSheet.Cell("F20").GetString() == "TOTAL", "existing top total label changed");
+                Require(invoiceSheet.Cell("F43").GetString() == "TOTAL USD", "existing bottom total label changed");
 
                 Require(invoiceSheet.Cell("E16").GetString().Contains("StaySync Detail"), "aggregated overflow line is not traceable");
                 Require(invoiceSheet.Cell("A39").IsEmpty() && invoiceSheet.Cell("C39").IsEmpty(), "aggregate row emitted zero-value dates");
                 var templateTotal = invoiceSheet.Range("I12:I16").Cells().Sum(ReadDecimal);
-                RequireClose(templateTotal, invoice.ExpectedSubtotalUsd.Value, "five-line template subtotal");
+                RequireClose(templateTotal, invoice.ExpectedPrintableSubtotalUsd.Value, "five-line template subtotal");
 
                 var detailSheet = workbook.Worksheets.Single(sheet => sheet.Name.StartsWith("StaySync Detail", StringComparison.Ordinal));
-                Require(detailSheet.Range("A2:A7").CellsUsed().Count() == 6, "detail sheet did not retain all six source lines");
-                var detailTotal = detailSheet.Range("K2:K7").Cells().Sum(ReadDecimal);
-                RequireClose(detailTotal, invoice.ExpectedSubtotalUsd.Value, "detail sheet subtotal");
+                Require(detailSheet.Range("A2:A8").CellsUsed().Count() == 7, "detail sheet did not retain all seven source lines");
+                var detailTotal = detailSheet.Range("K2:K8").Cells().Sum(ReadDecimal);
+                RequireClose(detailTotal, invoice.ExpectedPrintableSubtotalUsd.Value, "detail sheet subtotal");
                 Require(detailSheet.Cell("F7").GetString() == "LAUNDRY", "last service line was omitted");
-                Require(detailSheet.Range("D4:D7").Cells().All(cell => string.IsNullOrEmpty(cell.GetString())), "blank room references were not preserved");
+                Require(detailSheet.Cell("F8").GetString() == "원화 환전 수수료 3%", "exchange fee did not remain a detail line");
+                Require(detailSheet.Range("D4:D8").Cells().All(cell => string.IsNullOrEmpty(cell.GetString())), "blank room references were not preserved");
             }
         }
 
@@ -244,13 +256,13 @@ namespace InvoiceMaker.ExportSmoke
                 RequireFormulaContains(invoiceSheet.Cell("I12"), "MAX(0,1-10/100)", "direct percentage-discount formula");
                 RequireFormulaContains(invoiceSheet.Cell("I16"), "MAX(0,1-0/100)", "net aggregate formula");
                 Require(invoiceSheet.Cell("E16").GetString().Contains("StaySync Detail"), "discount aggregate is not traceable");
-                RequireClose(invoiceSheet.Range("I12:I16").Cells().Sum(ReadDecimal), invoice.ExpectedSubtotalUsd.Value, "discounted five-line template subtotal");
+                RequireClose(invoiceSheet.Range("I12:I16").Cells().Sum(ReadDecimal), invoice.ExpectedPrintableSubtotalUsd.Value, "discounted five-line template subtotal");
 
                 var expectedMxn = Math.Round(invoice.ExpectedTotalUsd.Value * invoice.ExchangeRate, 2, MidpointRounding.AwayFromZero);
-                RequireClose(ReadDecimal(invoiceSheet.Cell("J21")), expectedMxn, "MXN total with fractional rate");
-                Require(invoiceSheet.Cell("J21").Style.NumberFormat.Format.Contains("MXN"), "converted total is not labeled MXN");
+                RequireClose(ReadDecimal(invoiceSheet.Cell("J20")), expectedMxn, "MXN total with fractional rate");
+                Require(invoiceSheet.Cell("J20").Style.NumberFormat.Format.Contains("MXN"), "converted total is not labeled MXN");
                 RequireFormula(invoiceSheet.Cell("J12"), "ROUND(I12*$I$10,2)", "MXN item conversion rounding");
-                RequireFormula(invoiceSheet.Cell("J21"), "ROUND(I21*$I$10,2)", "MXN total conversion rounding");
+                RequireFormula(invoiceSheet.Cell("J20"), "ROUND(I20*$I$10,2)", "MXN total conversion rounding");
                 RequireClose(ReadDecimal(invoiceSheet.Cell("J13")), 689.37m, "MXN half-cent rounding");
                 RequireClose(invoice.Items[1].AmountPeso, 689.37m, "model MXN half-cent rounding");
 
@@ -263,7 +275,7 @@ namespace InvoiceMaker.ExportSmoke
                 RequireClose(ReadDecimal(detailSheet.Cell("K2")), 180m, "detail direct discounted amount");
                 RequireClose(ReadDecimal(detailSheet.Cell("K6")), 7.50m, "detail overflow discount amount one");
                 RequireClose(ReadDecimal(detailSheet.Cell("K7")), 9m, "detail overflow discount amount two");
-                RequireClose(detailSheet.Range("K2:K7").Cells().Sum(ReadDecimal), invoice.ExpectedSubtotalUsd.Value, "detail discounted subtotal");
+                RequireClose(detailSheet.Range("K2:K7").Cells().Sum(ReadDecimal), invoice.ExpectedPrintableSubtotalUsd.Value, "detail discounted subtotal");
             }
         }
 
@@ -336,10 +348,16 @@ namespace InvoiceMaker.ExportSmoke
                 Require(sheet.Cell("F19").GetString() == "수수료(3.5%)", "existing top card-fee label changed");
                 Require(sheet.Cell("F41").GetString() == "IVA(16%)", "existing bottom IVA label changed");
                 Require(sheet.Cell("F42").GetString() == "수수료(3.5%)", "existing bottom card-fee label changed");
+                Require(sheet.Cell("F20").GetString() == "TOTAL", "existing top total label changed");
+                Require(sheet.Cell("F43").GetString() == "TOTAL USD", "existing bottom total label changed");
+                Require(IsMerged(sheet, "I21:J21"), "existing top conversion cells were unmerged");
+                Require(IsMerged(sheet, "I44:J44"), "existing bottom conversion cells were unmerged");
                 RequireClose(ReadDecimal(sheet.Cell("I18")), selectedFeeInvoice.FeeBreakdown.Vat.Amount, "existing selected top IVA");
                 RequireClose(ReadDecimal(sheet.Cell("I19")), selectedFeeInvoice.FeeBreakdown.CardFee.Amount, "existing selected top card fee");
                 RequireClose(ReadDecimal(sheet.Cell("I41")), selectedFeeInvoice.FeeBreakdown.Vat.Amount, "existing selected bottom IVA");
                 RequireClose(ReadDecimal(sheet.Cell("I42")), selectedFeeInvoice.FeeBreakdown.CardFee.Amount, "existing selected bottom card fee");
+                var detailSheet = workbook.Worksheets.Single(candidate => candidate.Name.StartsWith("StaySync Detail", StringComparison.Ordinal));
+                Require(detailSheet.Cell("F8").GetString() == "원화 환전 수수료 3%", "existing exchange-fee detail path changed");
             }
 
             using (var workbook = new XLWorkbook(unselectedPath))
