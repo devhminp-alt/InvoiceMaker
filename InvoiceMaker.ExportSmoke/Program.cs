@@ -30,8 +30,11 @@ namespace InvoiceMaker.ExportSmoke
             new ExcelExportService(templatePath).Export(mxnInvoice, mxnOutputPath);
             VerifyDiscountAndMxnExport(mxnOutputPath, mxnInvoice);
 
+            VerifyExistingTemplateFeeCells(outputDirectory, krwInvoice, mxnInvoice);
+
             VerifyDraftExchangeRateGuard();
             VerifyDraftDeletionGuard(outputDirectory);
+            VerifyKoreanSaveErrorMessages();
 
             Console.WriteLine($"PASS outputs={krwOutputPath};{mxnOutputPath}");
             return 0;
@@ -55,6 +58,13 @@ namespace InvoiceMaker.ExportSmoke
 
                 foreach (var row in Enumerable.Range(17, 5).Concat(Enumerable.Range(40, 5)))
                     ws.Range(row, 6, row, 10).Style.Border.BottomBorder = XLBorderStyleValues.Thin;
+
+                ws.Cell("F17").Value = "Subtotal";
+                ws.Cell("F18").Value = "IVA(16%)";
+                ws.Cell("F19").Value = "수수료(3.5%)";
+                ws.Cell("F40").Value = "Subtotal";
+                ws.Cell("F41").Value = "IVA(16%)";
+                ws.Cell("F42").Value = "수수료(3.5%)";
 
                 ws.Range("I21:J21").Merge().Value = "legacy conversion total";
                 ws.Range("I44:J44").Merge().Value = "legacy conversion total";
@@ -197,6 +207,16 @@ namespace InvoiceMaker.ExportSmoke
                 RequireClose(ReadDecimal(invoiceSheet.Cell("J12")), 280001m, "KRW half-won rounding");
                 RequireClose(invoice.Items[0].AmountKrw, 280001m, "model KRW half-won rounding");
 
+                Require(invoiceSheet.Cell("F18").GetString() == "IVA(16%)", "top IVA template label changed");
+                Require(invoiceSheet.Cell("F19").GetString() == "수수료(3.5%)", "top card-fee template label changed");
+                Require(invoiceSheet.Cell("F41").GetString() == "IVA(16%)", "bottom IVA template label changed");
+                Require(invoiceSheet.Cell("F42").GetString() == "수수료(3.5%)", "bottom card-fee template label changed");
+                RequireClose(ReadDecimal(invoiceSheet.Cell("I18")), invoice.FeeBreakdown.Vat.Amount, "selected top IVA amount");
+                RequireClose(ReadDecimal(invoiceSheet.Cell("I19")), invoice.FeeBreakdown.CardFee.Amount, "selected top card-fee amount");
+                RequireClose(ReadDecimal(invoiceSheet.Cell("I41")), invoice.FeeBreakdown.Vat.Amount, "selected bottom IVA amount");
+                RequireClose(ReadDecimal(invoiceSheet.Cell("I42")), invoice.FeeBreakdown.CardFee.Amount, "selected bottom card-fee amount");
+                RequireClose(ReadDecimal(invoiceSheet.Cell("I20")), invoice.FeeBreakdown.ExchangeFee.Amount, "unchanged exchange-fee amount");
+
                 Require(invoiceSheet.Cell("E16").GetString().Contains("StaySync Detail"), "aggregated overflow line is not traceable");
                 Require(invoiceSheet.Cell("A39").IsEmpty() && invoiceSheet.Cell("C39").IsEmpty(), "aggregate row emitted zero-value dates");
                 var templateTotal = invoiceSheet.Range("I12:I16").Cells().Sum(ReadDecimal);
@@ -233,6 +253,11 @@ namespace InvoiceMaker.ExportSmoke
                 RequireFormula(invoiceSheet.Cell("J21"), "ROUND(I21*$I$10,2)", "MXN total conversion rounding");
                 RequireClose(ReadDecimal(invoiceSheet.Cell("J13")), 689.37m, "MXN half-cent rounding");
                 RequireClose(invoice.Items[1].AmountPeso, 689.37m, "model MXN half-cent rounding");
+
+                RequireClose(ReadDecimal(invoiceSheet.Cell("I18")), 0m, "unselected top IVA amount");
+                RequireClose(ReadDecimal(invoiceSheet.Cell("I19")), 0m, "unselected top card-fee amount");
+                RequireClose(ReadDecimal(invoiceSheet.Cell("I41")), 0m, "unselected bottom IVA amount");
+                RequireClose(ReadDecimal(invoiceSheet.Cell("I42")), 0m, "unselected bottom card-fee amount");
 
                 var detailSheet = workbook.Worksheets.Single(sheet => sheet.Name.StartsWith("StaySync Detail", StringComparison.Ordinal));
                 RequireClose(ReadDecimal(detailSheet.Cell("K2")), 180m, "detail direct discounted amount");
@@ -289,6 +314,66 @@ namespace InvoiceMaker.ExportSmoke
             Require(!DraftFileGuard.TryDeleteOwnedDraft(unexpectedNamePath), "unexpected draft filename was deleted");
             Require(File.Exists(unexpectedNamePath), "unexpected draft filename is missing");
             File.Delete(unexpectedNamePath);
+        }
+
+        private static void VerifyExistingTemplateFeeCells(
+            string outputDirectory,
+            Invoice selectedFeeInvoice,
+            Invoice unselectedFeeInvoice)
+        {
+            var templatePath = Path.Combine(AppContext.BaseDirectory, "Templates", "FacturaTemplate.xlsx");
+            Require(File.Exists(templatePath), "packaged FacturaTemplate.xlsx was not found");
+            var selectedPath = Path.Combine(outputDirectory, "existing-template-selected-fees.xlsx");
+            var unselectedPath = Path.Combine(outputDirectory, "existing-template-unselected-fees.xlsx");
+
+            new ExcelExportService(templatePath).Export(selectedFeeInvoice, selectedPath);
+            new ExcelExportService(templatePath).Export(unselectedFeeInvoice, unselectedPath);
+
+            using (var workbook = new XLWorkbook(selectedPath))
+            {
+                var sheet = workbook.Worksheet(1);
+                Require(sheet.Cell("F18").GetString() == "IVA(16%)", "existing top IVA label changed");
+                Require(sheet.Cell("F19").GetString() == "수수료(3.5%)", "existing top card-fee label changed");
+                Require(sheet.Cell("F41").GetString() == "IVA(16%)", "existing bottom IVA label changed");
+                Require(sheet.Cell("F42").GetString() == "수수료(3.5%)", "existing bottom card-fee label changed");
+                RequireClose(ReadDecimal(sheet.Cell("I18")), selectedFeeInvoice.FeeBreakdown.Vat.Amount, "existing selected top IVA");
+                RequireClose(ReadDecimal(sheet.Cell("I19")), selectedFeeInvoice.FeeBreakdown.CardFee.Amount, "existing selected top card fee");
+                RequireClose(ReadDecimal(sheet.Cell("I41")), selectedFeeInvoice.FeeBreakdown.Vat.Amount, "existing selected bottom IVA");
+                RequireClose(ReadDecimal(sheet.Cell("I42")), selectedFeeInvoice.FeeBreakdown.CardFee.Amount, "existing selected bottom card fee");
+            }
+
+            using (var workbook = new XLWorkbook(unselectedPath))
+            {
+                var sheet = workbook.Worksheet(1);
+                RequireClose(ReadDecimal(sheet.Cell("I18")), 0m, "existing unselected top IVA");
+                RequireClose(ReadDecimal(sheet.Cell("I19")), 0m, "existing unselected top card fee");
+                RequireClose(ReadDecimal(sheet.Cell("I41")), 0m, "existing unselected bottom IVA");
+                RequireClose(ReadDecimal(sheet.Cell("I42")), 0m, "existing unselected bottom card fee");
+            }
+        }
+
+        private static void VerifyKoreanSaveErrorMessages()
+        {
+            var cases = new Exception[]
+            {
+                new UnauthorizedAccessException("Access is denied."),
+                new PathTooLongException("The path is too long."),
+                new DirectoryNotFoundException("Could not find a part of the path."),
+                new IOException("The process cannot access the file.", unchecked((int)0x80070020)),
+                new IOException("There is not enough space on the disk.", unchecked((int)0x80070070)),
+                new InvalidOperationException("Workbook save failed.")
+            };
+            foreach (var error in cases)
+            {
+                var message = ExcelExportErrorMessage.For(error);
+                Require(message.Any(character => character >= '\uAC00' && character <= '\uD7A3'), "save error message is not Korean");
+                Require(!message.Contains(error.Message), "raw English save error leaked to the user");
+            }
+
+            const string approvedValidation = "Invoice 수수료 스냅샷이 올바르지 않습니다.";
+            Require(
+                ExcelExportErrorMessage.For(new InvalidOperationException(approvedValidation)) == approvedValidation,
+                "approved Korean validation message was replaced");
         }
 
         private static bool IsMerged(IXLWorksheet worksheet, string rangeAddress)

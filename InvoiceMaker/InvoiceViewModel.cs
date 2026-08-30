@@ -536,7 +536,7 @@ namespace InvoiceMaker.ViewModels
 
                 var dialog = new SaveFileDialog
                 {
-                    Filter = "Excel Files (*.xlsx)|*.xlsx",
+                    Filter = "Excel 파일 (*.xlsx)|*.xlsx",
                     FileName = string.IsNullOrWhiteSpace(Invoice.InvoiceNo)
                         ? $"Factura_{Invoice.ClientName}_{Invoice.InvoiceDate.ToString("yyyyMMdd")}.xlsx"
                         : $"{Invoice.InvoiceNo}_{(Invoice.InvoiceKind == "FINAL_INVOICE" ? "Final" : "Reservation")}.xlsx"
@@ -565,7 +565,17 @@ namespace InvoiceMaker.ViewModels
             }
             catch (Exception ex)
             {
-                MessageBox.Show("엑셀 내보내기 중 오류가 발생했습니다.\n" + ex.Message);
+                var errorMessage = ExcelExportErrorMessage.For(ex);
+                if (!string.IsNullOrWhiteSpace(_exportResultPath))
+                {
+                    try { File.WriteAllText(_exportResultPath, "ERROR:" + errorMessage); }
+                    catch { /* 화면의 한글 오류 안내를 우선하고 결과 통지 실패는 무시한다. */ }
+                }
+                MessageBox.Show(
+                    errorMessage,
+                    "Excel 저장 오류",
+                    MessageBoxButton.OK,
+                    MessageBoxImage.Error);
             }
         }
 
